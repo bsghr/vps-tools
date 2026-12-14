@@ -7,6 +7,7 @@ fi
 
 cat << 'SCRIPT_EOF' > /usr/local/bin/legend
 #!/usr/bin/env bash
+umask 077
 
 XRAY_CONFIG="/usr/local/etc/xray/config.json"
 HY_DIR="/usr/local/etc/hysteria"
@@ -74,6 +75,7 @@ SS_PORT="${SS_PORT}"
 SS_METHOD="${SS_METHOD}"
 SS_PASS="${SS_PASS}"
 EOF
+    chmod 600 "$ENV_FILE"
 }
 
 cleanup_legacy_socks() {
@@ -100,7 +102,7 @@ install_xray_binary() {
     if ! command -v xray >/dev/null 2>&1; then
         ensure_tool curl
         echo -e "${CYAN}正在安装官方 Xray-core 内核...${NC}"
-        bash -c "$(curl -sL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install >/dev/null 2>&1
+        bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install >/dev/null 2>&1
     fi
 }
 
@@ -118,8 +120,23 @@ install_hy2_binary() {
     esac
 
     echo -e "${CYAN}正在安装官方 Hysteria 2 内核...${NC}"
-    curl -sL "https://github.com/apernet/hysteria/releases/latest/download/hysteria-linux-${hy_arch}" -o /usr/local/bin/hysteria
-    chmod +x /usr/local/bin/hysteria
+    local tmp_bin tmp_hashes
+    tmp_bin=$(mktemp) || return 1
+    tmp_hashes=$(mktemp) || { rm -f "$tmp_bin"; return 1; }
+    if ! curl -fsSL "https://github.com/apernet/hysteria/releases/latest/download/hysteria-linux-${hy_arch}" -o "$tmp_bin"; then
+        echo -e "${RED}Hysteria 2 下载失败。${NC}"; rm -f "$tmp_bin" "$tmp_hashes"; return 1
+    fi
+    if curl -fsSL "https://github.com/apernet/hysteria/releases/latest/download/hashes.txt" -o "$tmp_hashes" 2>/dev/null; then
+        local expected actual
+        expected=$(grep "hysteria-linux-${hy_arch}$" "$tmp_hashes" | awk '{print $1}' | head -n1)
+        actual=$(sha256sum "$tmp_bin" | awk '{print $1}')
+        if [[ -n "$expected" && "$expected" != "$actual" ]]; then
+            echo -e "${RED}Hysteria 2 校验和不匹配，已中止安装。${NC}"; rm -f "$tmp_bin" "$tmp_hashes"; return 1
+        fi
+    fi
+    rm -f "$tmp_hashes"
+    chmod +x "$tmp_bin"
+    mv -f "$tmp_bin" /usr/local/bin/hysteria
 
     cat << EOF > /etc/systemd/system/hysteria.service
 [Unit]
@@ -232,6 +249,7 @@ ${joined_inbounds}
 }
 EOF
 
+    chmod 600 "$XRAY_CONFIG"
     if ! xray run -test -c "$XRAY_CONFIG" >/dev/null 2>&1; then
         echo -e "${RED}Xray 配置校验失败：${NC}"
         xray run -test -c "$XRAY_CONFIG"
@@ -280,6 +298,7 @@ masquerade:
     rewriteHost: true
 EOF
 
+    chmod 600 "$HY_CONFIG" "${HY_DIR}/key.pem" 2>/dev/null || true
     systemctl daemon-reload
     systemctl enable hysteria >/dev/null 2>&1
     systemctl restart hysteria
@@ -322,8 +341,11 @@ gen_reality_creds() {
     UUID=$(xray uuid)
     local keys
     keys=$(xray x25519)
-    PRIVATE_KEY=$(echo "$keys" | awk -F':' 'NR==1 {print $2}' | tr -d ' \r\n')
-    PUBLIC_KEY=$(echo "$keys" | awk -F':' 'NR==2 {print $2}' | tr -d ' \r\n')
+    PRIVATE_KEY=$(echo "$keys" | grep -iE 'private|password' | head -n1 | awk -F':' '{print $2}' | tr -d ' \r\n')
+    PUBLIC_KEY=$(echo "$keys" | grep -iE 'public|hash' | head -n1 | awk -F':' '{print $2}' | tr -d ' \r\n')
+    if [[ -z "$PRIVATE_KEY" || -z "$PUBLIC_KEY" ]]; then
+        echo -e "${RED}REALITY 密钥生成失败，请检查 Xray 版本。${NC}"; return 1
+    fi
     SHORT_ID=$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')
 }
 
@@ -347,6 +369,29 @@ gen_ss_creds() {
     else
         SS_PASS=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \r\n')
     fi
+}
+
+confirm_reinstall() {
+    local enabled=$1 name=$2
+    if [[ "$enabled" == "1" ]]; then
+        read -rp "${name} 已安装，重新安装会生成新密钥/密码，旧链接立即失效。确认继续？(y/N): " ans
+        [[ "$ans" != "y" && "$ans" != "Y" ]] && return 1
+    fi
+    return 0
+}
+
+check_port_conflict() {
+    local proto=$1 port=$2
+    if [[ "$proto" != "reality" && "$REALITY_ENABLED" == "1" && "$port" == "$REALITY_PORT" && "$proto" == "ss" ]]; then
+        echo -e "${RED}端口 ${port} 已被 VLESS-REALITY (TCP) 占用。${NC}"; return 1
+    fi
+    if [[ "$proto" != "ss" && "$SS_ENABLED" == "1" && "$port" == "$SS_PORT" ]]; then
+        echo -e "${RED}端口 ${port} 已被 Shadowsocks 占用。${NC}"; return 1
+    fi
+    if [[ "$proto" != "hy2" && "$HY2_ENABLED" == "1" && "$port" == "$HY2_PORT" && "$proto" == "ss" ]]; then
+        echo -e "${RED}端口 ${port} 已被 Hysteria2 (UDP) 占用。${NC}"; return 1
+    fi
+    return 0
 }
 
 install_menu() {
@@ -373,7 +418,9 @@ install_menu() {
                 echo -e "${RED}端口号无效。${NC}"
                 return
             fi
-            gen_reality_creds
+            confirm_reinstall "$REALITY_ENABLED" "VLESS-REALITY" || return
+            check_port_conflict reality "$REALITY_PORT" || return
+            gen_reality_creds || return
             REALITY_ENABLED="1"
             save_env
             apply_xray_config && show_info
@@ -385,6 +432,8 @@ install_menu() {
                 echo -e "${RED}端口号无效。${NC}"
                 return
             fi
+            confirm_reinstall "$HY2_ENABLED" "Hysteria2" || return
+            check_port_conflict hy2 "$HY2_PORT" || return
             install_hy2_binary || return
             gen_hy2_creds
             HY2_ENABLED="1"
@@ -407,6 +456,8 @@ install_menu() {
                 2) SS_METHOD="aes-256-gcm" ;;
                 *) SS_METHOD="2022-blake3-aes-256-gcm" ;;
             esac
+            confirm_reinstall "$SS_ENABLED" "Shadowsocks" || return
+            check_port_conflict ss "$SS_PORT" || return
             gen_ss_creds
             SS_ENABLED="1"
             save_env
@@ -424,7 +475,11 @@ show_info() {
         return
     fi
 
-    [[ -z "$SERVER_IP" ]] && SERVER_IP=$(get_public_ip) && save_env
+    local fresh_ip
+    fresh_ip=$(get_public_ip)
+    if [[ -n "$fresh_ip" && "$fresh_ip" != "$SERVER_IP" ]]; then
+        SERVER_IP="$fresh_ip"; save_env
+    fi
     local fmt_ip
     fmt_ip=$(format_ip "$SERVER_IP")
 
@@ -446,11 +501,9 @@ show_info() {
             save_env
         fi
         local hy2_pin_link="hysteria2://${HY_PASS}@${fmt_ip}:${HY2_PORT}/?sni=${SNI}&pinSHA256=${CERT_SHA256}#Hysteria2"
-        local hy2_plain_link="hysteria2://${HY_PASS}@${fmt_ip}:${HY2_PORT}/?sni=${SNI}#Hysteria2"
         echo -e "  ${CYAN}[Hysteria2]${NC}      端口: ${HY2_PORT} (UDP) | 伪装: ${SNI}"
         echo -e "  证书 SHA-256 : ${YELLOW}${CERT_SHA256}${NC}"
-        echo -e "  含指纹链接   : ${GREEN}${hy2_pin_link}${NC}"
-        echo -e "  无指纹链接   : ${GREEN}${hy2_plain_link}${NC}"
+        echo -e "  导入链接     : ${GREEN}${hy2_pin_link}${NC}"
         echo "------------------------------------------------------------"
     fi
 
@@ -575,7 +628,7 @@ update_kernels() {
     ensure_tool curl
     echo -e "${CYAN}正在更新已安装的官方内核...${NC}"
     if [[ "$REALITY_ENABLED" == "1" || "$SS_ENABLED" == "1" ]]; then
-        bash -c "$(curl -sL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install >/dev/null 2>&1
+        bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install >/dev/null 2>&1
         systemctl restart xray
         echo -e "${GREEN}Xray      : $(xray version | head -n 1)${NC}"
     fi
@@ -601,7 +654,7 @@ uninstall_all() {
     rm -rf /usr/local/etc/xray /usr/local/etc/hysteria /usr/local/share/xray /var/log/xray
     rm -f /usr/local/bin/legend
 
-    echo -e "${GREEN}已本地彻底清理卸载，VPS 中无任何节点残留。${NC}"
+    echo -e "${GREEN}节点内核、配置与 legend 脚本已卸载（系统日志与补装的基础工具保留）。${NC}"
     exit 0
 }
 
