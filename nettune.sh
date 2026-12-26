@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # nettune.sh - VPS 网络调优：检测 / 应用 / 回滚
 #
-# 只动真正有用的几层，不堆玄学参数：
-#   拥塞控制 BBR + fq 队列、TCP/UDP 缓冲区（按内存分档）、
-#   tcp_fastopen、tcp_mtu_probing、连接队列上限、conntrack（存在时）
-# 不动：MTU、网卡 offload、tcp_tw_* 等过时参数；不装内核、不要求重启。
+# 标准档只动真正有用的几层：拥塞控制 BBR + fq 队列、TCP/UDP 缓冲区
+# （按内存分档）、tcp_fastopen、tcp_mtu_probing、连接队列、conntrack。
+# --extreme 极致档在此基础上全面拉满：更大缓冲区与队列、busy polling、
+# 低延迟发送、快速失败重试、keepalive、端口范围、rp_filter 松散模式、
+# tcp/udp_mem 阈值等，资源占用更高，适合不在乎占用的机器。
+# 不动：MTU、网卡 offload；不装内核、不要求重启。所有上限类参数只升不降，
+# 当前值已高于目标时保持当前值。
 #
 # 默认只检测不修改。--apply 才写 /etc/sysctl.d/99-nettune.conf，
 # 写之前把原值备份到状态文件；--revert 按备份还原并删除配置。
@@ -20,8 +23,9 @@
 
 set -u
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 MODE="check"
+PROFILE="standard"
 ASSUME_YES=0
 FORCE=0
 
@@ -37,6 +41,8 @@ nettune $VERSION · VPS 网络调优（检测 / 应用 / 回滚）
   bash nettune.sh            只检测，报告当前值与建议值（默认，不修改）
   bash nettune.sh --apply    应用调优：备份原值后写入 $CONF_FILE
   bash nettune.sh --revert   回滚：按备份还原原值并删除配置文件
+  --extreme                  极致档：全面拉满缓冲区/队列/低延迟参数，占用更高
+                             （可与检测、--apply 组合；回滚不需要）
   --yes                      跳过确认提示
   --force                    容器环境也强行尝试应用（默认拒绝）
   --help                     本说明
@@ -54,6 +60,7 @@ while [ $# -gt 0 ]; do
         --apply) MODE="apply" ;;
         --revert) MODE="revert" ;;
         --check|--dry-run) MODE="check" ;;
+        --extreme) PROFILE="extreme" ;;
         --yes|-y) ASSUME_YES=1 ;;
         --force) FORCE=1 ;;
         --help|-h) usage; exit 0 ;;
@@ -101,41 +108,110 @@ norm() {
 
 # ---------- 参数表（按内存分档） ----------
 MEM_MB=$(mem_mb); [ -n "$MEM_MB" ] || MEM_MB=1024
-if [ "$MEM_MB" -lt 700 ]; then
-    BUF=8388608; QUEUE=2048; CONNTRACK=65536; TIER="小内存档（<700MB）"
-elif [ "$MEM_MB" -lt 1536 ]; then
-    BUF=16777216; QUEUE=4096; CONNTRACK=131072; TIER="1GB 档"
-elif [ "$MEM_MB" -lt 4096 ]; then
-    BUF=33554432; QUEUE=4096; CONNTRACK=262144; TIER="2-4GB 档"
+if [ "$PROFILE" = "extreme" ]; then
+    if [ "$MEM_MB" -lt 700 ]; then
+        BUF=33554432; QUEUE=8192; CONNTRACK=262144; TIER="极致档·小内存（<700MB）"
+    elif [ "$MEM_MB" -lt 1536 ]; then
+        BUF=67108864; QUEUE=16384; CONNTRACK=524288; TIER="极致档·1GB"
+    elif [ "$MEM_MB" -lt 4096 ]; then
+        BUF=134217728; QUEUE=16384; CONNTRACK=1048576; TIER="极致档·2-4GB"
+    else
+        BUF=268435456; QUEUE=32768; CONNTRACK=2097152; TIER="极致档·大内存（>4GB）"
+    fi
 else
-    BUF=67108864; QUEUE=8192; CONNTRACK=524288; TIER="大内存档（>4GB）"
+    if [ "$MEM_MB" -lt 700 ]; then
+        BUF=8388608; QUEUE=2048; CONNTRACK=65536; TIER="标准档·小内存（<700MB）"
+    elif [ "$MEM_MB" -lt 1536 ]; then
+        BUF=16777216; QUEUE=4096; CONNTRACK=131072; TIER="标准档·1GB"
+    elif [ "$MEM_MB" -lt 4096 ]; then
+        BUF=33554432; QUEUE=4096; CONNTRACK=262144; TIER="标准档·2-4GB"
+    else
+        BUF=67108864; QUEUE=8192; CONNTRACK=524288; TIER="标准档·大内存（>4GB）"
+    fi
 fi
 
 KEYS=()
 TARGETS=()
 NOTES=()
 add_param() { KEYS+=("$1"); TARGETS+=("$2"); NOTES+=("$3"); }
+# 上限类参数只升不降：当前值更高时以当前值为目标
+add_floor() {
+    local cur
+    cur=$(cur_value "$1")
+    case "$cur" in
+        ''|*[!0-9]*) add_param "$1" "$2" "$3" ;;
+        *) if [ "$cur" -gt "$2" ]; then add_param "$1" "$cur" "$3（当前已更高，保持）"; else add_param "$1" "$2" "$3"; fi ;;
+    esac
+}
+# 可选参数：键不存在（旧内核/容器）就跳过，不报错
+add_opt() { [ -n "$(cur_value "$1")" ] && add_param "$1" "$2" "$3"; }
+add_opt_floor() { [ -n "$(cur_value "$1")" ] && add_floor "$1" "$2" "$3"; }
 
 add_param "net.core.default_qdisc" "fq" "BBR 需要 fq 做 pacing，成对开"
 add_param "net.ipv4.tcp_congestion_control" "bbr" "拥塞控制"
-add_param "net.core.rmem_max" "$BUF" "接收缓冲区上限，Hy2/QUIC 的 UDP 也吃这个"
-add_param "net.core.wmem_max" "$BUF" "发送缓冲区上限"
-add_param "net.ipv4.tcp_rmem" "4096 87380 $BUF" "TCP 接收缓冲区（长距离高带宽）"
-add_param "net.ipv4.tcp_wmem" "4096 65536 $BUF" "TCP 发送缓冲区"
-add_param "net.ipv4.udp_rmem_min" "8192" "UDP 接收缓冲下限"
-add_param "net.ipv4.udp_wmem_min" "8192" "UDP 发送缓冲下限"
+add_floor "net.core.rmem_max" "$BUF" "接收缓冲区上限，Hy2/QUIC 的 UDP 也吃这个"
+add_floor "net.core.wmem_max" "$BUF" "发送缓冲区上限"
+if [ "$PROFILE" = "extreme" ]; then
+    add_param "net.ipv4.tcp_rmem" "8192 262144 $BUF" "TCP 接收缓冲区（极致）"
+    add_param "net.ipv4.tcp_wmem" "8192 262144 $BUF" "TCP 发送缓冲区（极致）"
+    add_floor "net.core.rmem_default" "1048576" "默认接收缓冲，未设 SO_RCVBUF 的程序受益"
+    add_floor "net.core.wmem_default" "1048576" "默认发送缓冲"
+    add_floor "net.core.optmem_max" "131072" "套接字选项缓冲上限"
+    add_floor "net.ipv4.udp_rmem_min" "16384" "UDP 接收缓冲下限"
+    add_floor "net.ipv4.udp_wmem_min" "16384" "UDP 发送缓冲下限"
+else
+    add_param "net.ipv4.tcp_rmem" "4096 87380 $BUF" "TCP 接收缓冲区（长距离高带宽）"
+    add_param "net.ipv4.tcp_wmem" "4096 65536 $BUF" "TCP 发送缓冲区"
+    add_floor "net.ipv4.udp_rmem_min" "8192" "UDP 接收缓冲下限"
+    add_floor "net.ipv4.udp_wmem_min" "8192" "UDP 发送缓冲下限"
+fi
 add_param "net.ipv4.tcp_fastopen" "3" "TCP Fast Open（客户端+服务端）"
 add_param "net.ipv4.tcp_mtu_probing" "1" "MTU 黑洞探测，避免大包卡死"
 add_param "net.ipv4.tcp_slow_start_after_idle" "0" "空闲后不重置拥塞窗口，利好长连接"
-add_param "net.core.somaxconn" "$QUEUE" "监听队列上限"
-add_param "net.core.netdev_max_backlog" "$QUEUE" "网卡接收队列上限"
-add_param "net.ipv4.tcp_max_syn_backlog" "$QUEUE" "SYN 队列上限"
+add_floor "net.core.somaxconn" "$QUEUE" "监听队列上限"
+add_floor "net.core.netdev_max_backlog" "$QUEUE" "网卡接收队列上限"
+add_floor "net.ipv4.tcp_max_syn_backlog" "$QUEUE" "SYN 队列上限"
 # conntrack 只在模块已加载、键存在时才纳入
-if [ -n "$(cur_value net.netfilter.nf_conntrack_max)" ]; then
-    add_param "net.netfilter.nf_conntrack_max" "$CONNTRACK" "连接跟踪表上限（转发/NAT 时）"
+add_opt_floor "net.netfilter.nf_conntrack_max" "$CONNTRACK" "连接跟踪表上限（转发/NAT 时）"
+
+if [ "$PROFILE" = "extreme" ]; then
+    PAGES=$((MEM_MB * 256))   # 4KB 页数
+    add_opt_floor "net.core.netdev_budget" "600" "NAPI 单轮收包预算（吃 CPU 换吞吐）"
+    add_opt_floor "net.core.netdev_budget_usecs" "8000" "NAPI 单轮时间预算"
+    add_opt "net.core.busy_read" "50" "busy polling 读等待（吃 CPU 换延迟）"
+    add_opt "net.core.busy_poll" "50" "busy polling（吃 CPU 换延迟）"
+    add_opt "net.ipv4.tcp_notsent_lowat" "16384" "限制发送队列积压，降低延迟"
+    add_opt "net.ipv4.tcp_no_metrics_save" "1" "不缓存连接指标，线路变化时不被旧值拖累"
+    add_opt "net.ipv4.tcp_syn_retries" "3" "SYN 重试次数，失败更快暴露"
+    add_opt "net.ipv4.tcp_synack_retries" "3" "SYNACK 重试次数"
+    add_opt "net.ipv4.tcp_retries2" "8" "数据重传上限，死连接更快释放"
+    add_opt "net.ipv4.tcp_keepalive_time" "600" "keepalive 探测间隔（秒）"
+    add_opt "net.ipv4.tcp_keepalive_intvl" "30" "keepalive 探测重试间隔"
+    add_opt "net.ipv4.tcp_keepalive_probes" "5" "keepalive 探测次数"
+    add_opt "net.ipv4.tcp_fin_timeout" "15" "FIN_WAIT_2 超时（秒）"
+    add_opt "net.ipv4.tcp_tw_reuse" "1" "TIME_WAIT 套接字复用（出站）"
+    add_opt_floor "net.ipv4.tcp_max_tw_buckets" "524288" "TIME_WAIT 桶上限"
+    add_opt_floor "net.ipv4.tcp_max_orphans" "65536" "孤儿套接字上限"
+    add_opt "net.ipv4.ip_local_port_range" "1024 65535" "本地端口范围拉满"
+    add_opt "net.ipv4.conf.all.rp_filter" "2" "源地址校验松散模式，非对称路由不误杀"
+    add_opt "net.ipv4.conf.default.rp_filter" "2" "同上（新网卡默认）"
+    add_opt "net.ipv4.tcp_rfc1337" "1" "TIME_WAIT 抗 RST 注入"
+    add_opt "net.ipv4.tcp_thin_linear_timeouts" "1" "瘦流线性超时，利好小包交互"
+    add_opt "net.ipv4.tcp_thin_dupack" "1" "瘦流快速重传"
+    add_opt "net.ipv4.tcp_early_retrans" "4" "早期重传"
+    add_opt "net.ipv4.tcp_window_scaling" "1" "窗口缩放（大带宽时延积必需）"
+    add_opt "net.ipv4.tcp_sack" "1" "选择性确认"
+    add_opt "net.ipv4.tcp_moderate_rcvbuf" "1" "接收缓冲自动调节"
+    add_opt "net.ipv4.tcp_ecn" "2" "ECN 只接受不主动发起，避开中间盒兼容问题"
+    add_opt "net.ipv4.tcp_mem" "$((PAGES/4)) $((PAGES/2)) $((PAGES*3/4))" "TCP 全局内存阈值（页）"
+    add_opt "net.ipv4.udp_mem" "$((PAGES/4)) $((PAGES/2)) $((PAGES*3/4))" "UDP 全局内存阈值（页）"
+    add_opt_floor "fs.file-max" "2097152" "系统文件句柄上限"
+    add_opt "net.netfilter.nf_conntrack_tcp_timeout_established" "86400" "conntrack 已建立连接超时（秒）"
+    add_opt "net.netfilter.nf_conntrack_udp_timeout" "60" "conntrack UDP 超时（秒）"
+    add_opt "net.netfilter.nf_conntrack_udp_timeout_stream" "180" "conntrack UDP 流超时（秒）"
 fi
 
-ALL_KEYS="net.core.default_qdisc net.ipv4.tcp_congestion_control net.core.rmem_max net.core.wmem_max net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.ipv4.udp_rmem_min net.ipv4.udp_wmem_min net.ipv4.tcp_fastopen net.ipv4.tcp_mtu_probing net.ipv4.tcp_slow_start_after_idle net.core.somaxconn net.core.netdev_max_backlog net.ipv4.tcp_max_syn_backlog net.netfilter.nf_conntrack_max"
+ALL_KEYS="net.core.default_qdisc net.ipv4.tcp_congestion_control net.core.rmem_max net.core.wmem_max net.core.rmem_default net.core.wmem_default net.core.optmem_max net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.ipv4.udp_rmem_min net.ipv4.udp_wmem_min net.ipv4.tcp_fastopen net.ipv4.tcp_mtu_probing net.ipv4.tcp_slow_start_after_idle net.core.somaxconn net.core.netdev_max_backlog net.ipv4.tcp_max_syn_backlog net.netfilter.nf_conntrack_max net.core.netdev_budget net.core.netdev_budget_usecs net.core.busy_read net.core.busy_poll net.ipv4.tcp_notsent_lowat net.ipv4.tcp_no_metrics_save net.ipv4.tcp_syn_retries net.ipv4.tcp_synack_retries net.ipv4.tcp_retries2 net.ipv4.tcp_keepalive_time net.ipv4.tcp_keepalive_intvl net.ipv4.tcp_keepalive_probes net.ipv4.tcp_fin_timeout net.ipv4.tcp_tw_reuse net.ipv4.tcp_max_tw_buckets net.ipv4.tcp_max_orphans net.ipv4.ip_local_port_range net.ipv4.conf.all.rp_filter net.ipv4.conf.default.rp_filter net.ipv4.tcp_rfc1337 net.ipv4.tcp_thin_linear_timeouts net.ipv4.tcp_thin_dupack net.ipv4.tcp_early_retrans net.ipv4.tcp_window_scaling net.ipv4.tcp_sack net.ipv4.tcp_moderate_rcvbuf net.ipv4.tcp_ecn net.ipv4.tcp_mem net.ipv4.udp_mem fs.file-max net.netfilter.nf_conntrack_tcp_timeout_established net.netfilter.nf_conntrack_udp_timeout net.netfilter.nf_conntrack_udp_timeout_stream"
 
 VIRT=$(detect_virt)
 IFACE=$(default_iface)
@@ -149,7 +225,7 @@ qdisc_kind() {
 print_header() {
     echo "nettune $VERSION · VPS 网络调优"
     echo "=================================================="
-    echo "内核: $(uname -r)   虚拟化: $VIRT   内存: ${MEM_MB}MB（$TIER）"
+    echo "内核: $(uname -r)   虚拟化: $VIRT   内存: ${MEM_MB}MB（$TIER）   CPU: $(nproc 2>/dev/null || echo ?) 核"
     [ -n "$IFACE" ] && echo "默认网卡: $IFACE（当前队列: $(qdisc_kind || echo 未知)）"
     if is_container "$VIRT"; then
         echo "⚠️  容器环境：内核参数多由宿主机控制，应用可能被拒绝或不生效。"
@@ -185,7 +261,7 @@ do_check() {
     if [ "$diff" -eq 0 ]; then
         echo "结论: 全部已是建议值，无需调优。"
     else
-        echo "结论: $ok 项已达标，$diff 项可调。应用: bash nettune.sh --apply"
+        echo "结论: $ok 项已达标，$diff 项可调。应用: bash nettune.sh --apply$([ "$PROFILE" = "extreme" ] && echo ' --extreme')"
     fi
 }
 
@@ -220,20 +296,22 @@ do_apply() {
     fi
     confirm "将备份原值并写入 $CONF_FILE 后立即生效，继续？" || exit 0
 
-    # 备份原值（只备份第一次，重复 apply 不覆盖原始备份）
+    # 备份原值：已有键保留最初原值不覆盖，新出现的键（如先标准后极致）补记当前值
+    local i
     if [ ! -f "$STATE_FILE" ]; then
-        local i
         : > "$STATE_FILE" || { echo "无法写状态文件 $STATE_FILE" >&2; exit 1; }
         chmod 600 "$STATE_FILE" 2>/dev/null
-        for i in "${!KEYS[@]}"; do
-            printf '%s\t%s\n' "${KEYS[$i]}" "$(norm "$(cur_value "${KEYS[$i]}")")" >> "$STATE_FILE"
-        done
         printf '_iface\t%s\n' "$IFACE" >> "$STATE_FILE"
         printf '_qdisc\t%s\n' "$(qdisc_kind)" >> "$STATE_FILE"
-        echo "原值已备份到 $STATE_FILE"
-    else
-        echo "已存在备份 $STATE_FILE，保留最初的原值不覆盖。"
     fi
+    local added=0
+    for i in "${!KEYS[@]}"; do
+        if ! grep -q "^${KEYS[$i]}	" "$STATE_FILE" 2>/dev/null; then
+            printf '%s\t%s\n' "${KEYS[$i]}" "$(norm "$(cur_value "${KEYS[$i]}")")" >> "$STATE_FILE"
+            added=$((added + 1))
+        fi
+    done
+    echo "原值备份在 $STATE_FILE（本次新记 $added 项）"
 
     # BBR 模块
     local avail
@@ -262,8 +340,14 @@ do_apply() {
 
     # 现有网卡队列立即切换（default_qdisc 只对新网卡生效）
     if [ -n "$IFACE" ] && command -v tc >/dev/null 2>&1; then
-        if tc qdisc replace dev "$IFACE" root fq 2>/dev/null; then
-            echo "网卡 $IFACE 队列已切换为 fq"
+        if [ "$PROFILE" = "extreme" ]; then
+            tc qdisc replace dev "$IFACE" root fq limit 100000 flow_limit 1000 2>/dev/null \
+                || tc qdisc replace dev "$IFACE" root fq 2>/dev/null
+        else
+            tc qdisc replace dev "$IFACE" root fq 2>/dev/null
+        fi
+        if [ "$(qdisc_kind)" = "fq" ]; then
+            echo "网卡 $IFACE 队列已切换为 fq$([ "$PROFILE" = "extreme" ] && echo '（limit 100000）')"
         else
             echo "⚠️  网卡 $IFACE 队列切换失败，重启后会按 default_qdisc 生效"
         fi

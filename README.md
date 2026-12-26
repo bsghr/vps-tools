@@ -31,6 +31,8 @@ curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/vpscheck.sh | 
 BBR+fq、TCP/UDP 缓冲区（按内存分档）、fastopen、mtu_probing、连接队列与
 conntrack。默认只检测不修改；应用前备份原值，回滚可还原并删配置。
 不装内核、不改 MTU、不要求重启；容器环境默认拒绝应用。
+加 `--extreme` 为极致档：全面拉满缓冲区/队列/busy polling/低延迟参数，
+资源占用更高（检测与应用都可加，回滚不需要）。
 
 只检测（不修改）：
 
