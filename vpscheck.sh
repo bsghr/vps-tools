@@ -26,7 +26,7 @@
 
 set -u
 
-VERSION="2.0.0"
+VERSION="2.0.1"
 FAMILY=4
 BOTH=1
 TARGET_IP=""
@@ -164,7 +164,7 @@ if [ "$DRY" -eq 1 ]; then
     [ -z "$TARGET_IP" ] && echo "出口探测: www.cloudflare.com（兜底 api.ipify.org）"
     if [ "$DO_UNLOCK" -eq 1 ] && [ -z "$TARGET_IP" ]; then
         echo "解锁粗测: YouTube, Netflix, Disney+, Spotify, Prime Video, Max,"
-        echo "          ChatGPT, Claude, Gemini, Instagram(Meta判定), Muse"
+        echo "          ChatGPT, Claude, Gemini, Instagram(Meta网页判定), Muse"
     fi
     [ "$DO_DNSBL" -eq 1 ] && echo "黑名单: 经 dns.google DoH 查 4 个 DNSBL"
     if [ "$DO_MAIL" -eq 1 ] && [ -z "$TARGET_IP" ]; then
@@ -503,24 +503,26 @@ do_unlock() {
                 || unk "Gemini     无法判断（HTTP ${code:-无响应}）" ;;
     esac
 
-    # Instagram = Meta 的 IP 定位判定（查送中关键项）
+    # Instagram 未登录首页的 country_code = Meta 网页判定，仅供参考：
+    # 实测出现过网页判定 CN、账号登录定位却是日本的情况，两者可能不一致，
+    # 不能凭这一项单独定送中，重要账号以实际登录定位为准。
     b=$(body "$fam" "https://www.instagram.com/" 1048576)
     META_CODE=$(printf '%s' "$b" | grep -o '"country_code":"[A-Z][A-Z]"' | head -n 1 | cut -d'"' -f4)
     if [ "$META_CODE" = "CN" ]; then
-        bad "Instagram  Meta 判定: CN 中国 ⚠️ 送中！不要用这个出口走 Instagram/Muse 主力账号"
+        warn "Instagram  Meta 网页判定: CN 中国（未登录 country_code，仅供参考，可能与账号登录定位不一致，以实测登录为准）"
     elif [ -n "$META_CODE" ]; then
-        ok "Instagram  Meta 判定: $META_CODE $(country_name "$META_CODE")"
+        ok "Instagram  Meta 网页判定: $META_CODE $(country_name "$META_CODE")"
     else
-        unk "Instagram  未能提取 Meta 判定（页面变化或被风控）"
+        unk "Instagram  未能提取 Meta 网页判定（页面变化或被风控）"
     fi
 
-    # Muse 可达性（页面不暴露地区，以 Instagram 的 Meta 判定为参考）
+    # Muse 可达性（页面不暴露地区，Meta 网页判定只作参考）
     p=$(probe "$fam" "https://muse.ai/"); code=${p%% *}
     if [ "$code" = "200" ]; then
         if [ "$META_CODE" = "CN" ]; then
-            warn "Muse       首页可达，但 Meta 判定为 CN，地区资格有风险"
+            warn "Muse       首页可达，但 Meta 网页判定为 CN（仅供参考，地区资格以实测为准）"
         else
-            ok "Muse       首页可达（地区以 Meta 判定为准）"
+            ok "Muse       首页可达（地区以实测为准）"
         fi
     else
         unk "Muse       无法判断（HTTP ${code:-无响应}）"
@@ -732,8 +734,8 @@ check_one() {
     local line="IPv$fam $(mask_ip "$ip"): $verdict，$risk_txt"
     if [ "$DO_UNLOCK" -eq 1 ] && [ -z "$TARGET_IP" ]; then
         line="$line，解锁 ✅$UNLOCK_OK ❌$UNLOCK_BAD ❓$UNLOCK_UNKNOWN"
-        [ -n "$META_CODE" ] && line="$line，Meta 判定 $META_CODE $(country_name "$META_CODE")"
-        [ "$META_CODE" = "CN" ] && WARNINGS+=("IPv$fam 在 Meta(Instagram/Muse) 眼里是中国 IP，不要走主力账号")
+        [ -n "$META_CODE" ] && line="$line，Meta 网页判定 $META_CODE $(country_name "$META_CODE")"
+        [ "$META_CODE" = "CN" ] && WARNINGS+=("IPv$fam 的 Meta 网页判定为 CN（仅供参考，可能与账号登录定位不一致，重要账号先实测登录定位）")
     fi
     SUMMARY+=("$line")
 }
