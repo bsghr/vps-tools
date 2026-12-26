@@ -4,7 +4,7 @@
 
 硬件概况 + IP 质量（四家数据库国家判定、风险分、黑名单）+ 流媒体/AI 解锁粗测
 （YouTube、Netflix、Disney+、Spotify、Prime Video、Max、ChatGPT、Claude、Gemini、
-Instagram 的 Meta 网页判定、Muse），最后给一页直观汇总。
+Muse），最后给一页直观汇总。
 
 在 VPS 中执行（默认双栈全测，不安装、不留文件）：
 
