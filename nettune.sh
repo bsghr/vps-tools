@@ -23,7 +23,7 @@
 
 set -u
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 MODE="check"
 PROFILE="standard"
 ASSUME_YES=0
@@ -43,6 +43,7 @@ nettune $VERSION · VPS 网络调优（检测 / 应用 / 回滚）
   bash nettune.sh --revert   回滚：按备份还原原值并删除配置文件
   --extreme                  极致档：全面拉满缓冲区/队列/低延迟参数，占用更高
                              （可与检测、--apply 组合；回滚不需要）
+  --status                   查看是否已应用、应用的档位与备份状态
   --yes                      跳过确认提示
   --force                    容器环境也强行尝试应用（默认拒绝）
   --help                     本说明
@@ -61,6 +62,7 @@ while [ $# -gt 0 ]; do
         --revert) MODE="revert" ;;
         --check|--dry-run) MODE="check" ;;
         --extreme) PROFILE="extreme" ;;
+        --status) MODE="status" ;;
         --yes|-y) ASSUME_YES=1 ;;
         --force) FORCE=1 ;;
         --help|-h) usage; exit 0 ;;
@@ -151,17 +153,24 @@ add_param "net.core.default_qdisc" "fq" "BBR 需要 fq 做 pacing，成对开"
 add_param "net.ipv4.tcp_congestion_control" "bbr" "拥塞控制"
 add_floor "net.core.rmem_max" "$BUF" "接收缓冲区上限，Hy2/QUIC 的 UDP 也吃这个"
 add_floor "net.core.wmem_max" "$BUF" "发送缓冲区上限"
+# tcp_rmem/tcp_wmem 三元组：最大值只升不降
+buf_triple() {
+    local cur_max
+    cur_max=$(cur_value "$1" | awk '{print $3}')
+    case "$cur_max" in ''|*[!0-9]*) cur_max=0 ;; esac
+    if [ "$cur_max" -gt "$BUF" ]; then echo "$2 $3 $cur_max"; else echo "$2 $3 $BUF"; fi
+}
 if [ "$PROFILE" = "extreme" ]; then
-    add_param "net.ipv4.tcp_rmem" "8192 262144 $BUF" "TCP 接收缓冲区（极致）"
-    add_param "net.ipv4.tcp_wmem" "8192 262144 $BUF" "TCP 发送缓冲区（极致）"
+    add_param "net.ipv4.tcp_rmem" "$(buf_triple net.ipv4.tcp_rmem 8192 262144)" "TCP 接收缓冲区（极致）"
+    add_param "net.ipv4.tcp_wmem" "$(buf_triple net.ipv4.tcp_wmem 8192 262144)" "TCP 发送缓冲区（极致）"
     add_floor "net.core.rmem_default" "1048576" "默认接收缓冲，未设 SO_RCVBUF 的程序受益"
     add_floor "net.core.wmem_default" "1048576" "默认发送缓冲"
     add_floor "net.core.optmem_max" "131072" "套接字选项缓冲上限"
     add_floor "net.ipv4.udp_rmem_min" "16384" "UDP 接收缓冲下限"
     add_floor "net.ipv4.udp_wmem_min" "16384" "UDP 发送缓冲下限"
 else
-    add_param "net.ipv4.tcp_rmem" "4096 87380 $BUF" "TCP 接收缓冲区（长距离高带宽）"
-    add_param "net.ipv4.tcp_wmem" "4096 65536 $BUF" "TCP 发送缓冲区"
+    add_param "net.ipv4.tcp_rmem" "$(buf_triple net.ipv4.tcp_rmem 4096 87380)" "TCP 接收缓冲区（长距离高带宽）"
+    add_param "net.ipv4.tcp_wmem" "$(buf_triple net.ipv4.tcp_wmem 4096 65536)" "TCP 发送缓冲区"
     add_floor "net.ipv4.udp_rmem_min" "8192" "UDP 接收缓冲下限"
     add_floor "net.ipv4.udp_wmem_min" "8192" "UDP 发送缓冲下限"
 fi
@@ -222,11 +231,19 @@ qdisc_kind() {
     tc qdisc show dev "$IFACE" 2>/dev/null | head -n 1 | awk '{print $2}'
 }
 
+applied_profile() {
+    [ -f "$STATE_FILE" ] || return
+    awk -F '\t' '$1=="_profile"{print $2}' "$STATE_FILE" 2>/dev/null | tail -n 1
+}
+
 print_header() {
     echo "nettune $VERSION · VPS 网络调优"
     echo "=================================================="
     echo "内核: $(uname -r)   虚拟化: $VIRT   内存: ${MEM_MB}MB（$TIER）   CPU: $(nproc 2>/dev/null || echo ?) 核"
     [ -n "$IFACE" ] && echo "默认网卡: $IFACE（当前队列: $(qdisc_kind || echo 未知)）"
+    if [ -f "$STATE_FILE" ]; then
+        echo "已应用: $(applied_profile || echo 未知档位)（原值备份在 $STATE_FILE，可 --revert 回滚）"
+    fi
     if is_container "$VIRT"; then
         echo "⚠️  容器环境：内核参数多由宿主机控制，应用可能被拒绝或不生效。"
     fi
@@ -294,7 +311,12 @@ do_apply() {
         echo "确认宿主机允许时加 --force 强行尝试。"
         exit 1
     fi
-    confirm "将备份原值并写入 $CONF_FILE 后立即生效，继续？" || exit 0
+    if [ "$(applied_profile)" = "extreme" ] && [ "$PROFILE" = "standard" ] && [ "$FORCE" -ne 1 ]; then
+        echo "当前已应用极致档。直接应用标准档只会改配置文件，极致档的运行时参数仍会留着，两边不一致。"
+        echo "想降档请先 --revert 回滚，再 --apply 标准档；确认要强行覆盖加 --force。"
+        exit 1
+    fi
+    confirm "将应用${TIER}共 ${#KEYS[@]} 项：备份原值、写入 $CONF_FILE 并立即生效，继续？" || exit 0
 
     # 备份原值：已有键保留最初原值不覆盖，新出现的键（如先标准后极致）补记当前值
     local i
@@ -311,6 +333,9 @@ do_apply() {
             added=$((added + 1))
         fi
     done
+    grep -v '^_profile	' "$STATE_FILE" > "$STATE_FILE.tmp" 2>/dev/null && mv "$STATE_FILE.tmp" "$STATE_FILE"
+    printf '_profile\t%s\n' "$PROFILE" >> "$STATE_FILE"
+    chmod 600 "$STATE_FILE" 2>/dev/null
     echo "原值备份在 $STATE_FILE（本次新记 $added 项）"
 
     # BBR 模块
@@ -383,6 +408,7 @@ do_revert() {
             case "$key" in
                 _iface) iface="$val" ;;
                 _qdisc) qdisc="$val" ;;
+                _profile) ;;
                 *)
                     case " $ALL_KEYS " in
                         *" $key "*)
@@ -421,8 +447,21 @@ do_revert() {
     fi
 }
 
+do_status() {
+    print_header
+    if [ -f "$STATE_FILE" ]; then
+        echo "状态: 已应用（档位: $(applied_profile || echo 未知)），备份 $STATE_FILE 存在，可 --revert 回滚。"
+        [ -f "$CONF_FILE" ] && echo "配置文件: $CONF_FILE（重启后仍生效）" || echo "⚠️  配置文件 $CONF_FILE 不存在，重启后调优会失效。"
+    elif [ -f "$CONF_FILE" ]; then
+        echo "状态: 有配置文件 $CONF_FILE 但无原值备份（可能手动放的），--revert 只能删配置、运行时参数需重启恢复。"
+    else
+        echo "状态: 未应用。检测: bash nettune.sh --extreme，应用: bash nettune.sh --apply --extreme"
+    fi
+}
+
 case "$MODE" in
     check) do_check ;;
     apply) do_apply ;;
     revert) do_revert ;;
+    status) do_status ;;
 esac
