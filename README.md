@@ -1,6 +1,6 @@
 # VPS Tools
 
-## ipcheck.sh — VPS 一键体检
+## vpscheck.sh — VPS 一键体检
 
 硬件概况 + IP 质量（四家数据库国家判定、风险分、黑名单）+ 流媒体/AI 解锁粗测
 （YouTube、Netflix、Disney+、Spotify、Prime Video、Max、ChatGPT、Claude、Gemini、
@@ -9,22 +9,22 @@ Instagram 的 Meta 判定、Muse），最后给一页直观汇总。
 在 VPS 中执行（默认双栈全测，不安装、不留文件）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/ipcheck.sh | bash
+curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/vpscheck.sh | bash
 ```
 
 全套（含发信端口、硬件跑分、网速）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/ipcheck.sh | bash -s -- --full
+curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/vpscheck.sh | bash -s -- --full
 ```
 
 只查某个 IP 的信誉（在任何机器上跑都行）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/ipcheck.sh | bash -s -- --ip 1.2.3.4
+curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/vpscheck.sh | bash -s -- --ip 1.2.3.4
 ```
 
-更多选项见 `bash ipcheck.sh --help`，先看计划不真跑加 `--dry-run`。
+更多选项见 `bash vpscheck.sh --help`，先看计划不真跑加 `--dry-run`。
 
 ## legend.sh — Shadowsocks 节点面板
 
