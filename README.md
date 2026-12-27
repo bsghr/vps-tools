@@ -26,24 +26,16 @@ curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/vpscheck.sh | 
 
 更多选项见 `bash vpscheck.sh --help`，先看计划不真跑加 `--dry-run`。
 
-## nettune.sh — 网络调优（检测 / 应用 / 回滚）
+## nettune.sh — 网络调优（极致档）
 
-BBR+fq、TCP/UDP 缓冲区（按内存分档）、fastopen、mtu_probing、连接队列与
-conntrack。默认只检测不修改；应用前备份原值，回滚可还原并删配置。
+全面拉满缓冲区/队列/busy polling/低延迟参数（约 51 项），对 Reality（TCP）
+与 Hy2（UDP）都有效，资源占用更高。应用前备份原值，可一键回滚；
 不装内核、不改 MTU、不要求重启；容器环境默认拒绝应用。
-加 `--extreme` 为极致档：全面拉满缓冲区/队列/busy polling/低延迟参数，
-资源占用更高（检测与应用都可加，回滚不需要）。
 
-只检测（不修改）：
+极致调优（root，会先确认）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/nettune.sh | bash
-```
-
-应用调优（root，会先确认）：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/nettune.sh | bash -s -- --apply
+curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/nettune.sh | bash -s -- --apply --extreme
 ```
 
 回滚到应用前（root，会先确认）：
@@ -51,6 +43,9 @@ curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/nettune.sh | b
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/nettune.sh | bash -s -- --revert
 ```
+
+只检测不修改：去掉 `--apply`；查是否已应用：加 `--status`；
+标准档（占用更低）：`--apply` 不加 `--extreme`。
 
 ## legend.sh — Shadowsocks 节点面板
 
