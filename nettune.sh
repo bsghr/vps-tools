@@ -23,7 +23,7 @@
 
 set -u
 
-VERSION="1.2.0"
+VERSION="1.3.0"
 MODE="check"
 PROFILE="standard"
 ASSUME_YES=0
@@ -32,6 +32,10 @@ FORCE=0
 CONF_FILE="${NETTUNE_SYSCTL_CONF:-/etc/sysctl.d/99-nettune.conf}"
 STATE_FILE="${NETTUNE_STATE_FILE:-/etc/nettune.state}"
 MEMINFO_FILE="${NETTUNE_MEMINFO:-/proc/meminfo}"
+SWAPFILE="${NETTUNE_SWAPFILE:-/swapfile}"
+FSTAB_FILE="${NETTUNE_FSTAB:-/etc/fstab}"
+SWAPS_FILE="${NETTUNE_SWAPS_FILE:-/proc/swaps}"
+SYSTEMD_DIR="${NETTUNE_SYSTEMD_DIR:-/etc/systemd/system}"
 
 usage() {
     cat <<EOF
@@ -218,9 +222,11 @@ if [ "$PROFILE" = "extreme" ]; then
     add_opt "net.netfilter.nf_conntrack_tcp_timeout_established" "86400" "conntrack 已建立连接超时（秒）"
     add_opt "net.netfilter.nf_conntrack_udp_timeout" "60" "conntrack UDP 超时（秒）"
     add_opt "net.netfilter.nf_conntrack_udp_timeout_stream" "180" "conntrack UDP 流超时（秒）"
+    add_opt "vm.swappiness" "1" "尽量不用 swap，swap 只作防 OOM 兜底"
+    add_opt_floor "net.core.dev_weight" "256" "NAPI 每设备收包权重"
 fi
 
-ALL_KEYS="net.core.default_qdisc net.ipv4.tcp_congestion_control net.core.rmem_max net.core.wmem_max net.core.rmem_default net.core.wmem_default net.core.optmem_max net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.ipv4.udp_rmem_min net.ipv4.udp_wmem_min net.ipv4.tcp_fastopen net.ipv4.tcp_mtu_probing net.ipv4.tcp_slow_start_after_idle net.core.somaxconn net.core.netdev_max_backlog net.ipv4.tcp_max_syn_backlog net.netfilter.nf_conntrack_max net.core.netdev_budget net.core.netdev_budget_usecs net.core.busy_read net.core.busy_poll net.ipv4.tcp_notsent_lowat net.ipv4.tcp_no_metrics_save net.ipv4.tcp_syn_retries net.ipv4.tcp_synack_retries net.ipv4.tcp_retries2 net.ipv4.tcp_keepalive_time net.ipv4.tcp_keepalive_intvl net.ipv4.tcp_keepalive_probes net.ipv4.tcp_fin_timeout net.ipv4.tcp_tw_reuse net.ipv4.tcp_max_tw_buckets net.ipv4.tcp_max_orphans net.ipv4.ip_local_port_range net.ipv4.conf.all.rp_filter net.ipv4.conf.default.rp_filter net.ipv4.tcp_rfc1337 net.ipv4.tcp_thin_linear_timeouts net.ipv4.tcp_thin_dupack net.ipv4.tcp_early_retrans net.ipv4.tcp_window_scaling net.ipv4.tcp_sack net.ipv4.tcp_moderate_rcvbuf net.ipv4.tcp_ecn net.ipv4.tcp_mem net.ipv4.udp_mem fs.file-max net.netfilter.nf_conntrack_tcp_timeout_established net.netfilter.nf_conntrack_udp_timeout net.netfilter.nf_conntrack_udp_timeout_stream"
+ALL_KEYS="net.core.default_qdisc net.ipv4.tcp_congestion_control net.core.rmem_max net.core.wmem_max net.core.rmem_default net.core.wmem_default net.core.optmem_max net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.ipv4.udp_rmem_min net.ipv4.udp_wmem_min net.ipv4.tcp_fastopen net.ipv4.tcp_mtu_probing net.ipv4.tcp_slow_start_after_idle net.core.somaxconn net.core.netdev_max_backlog net.ipv4.tcp_max_syn_backlog net.netfilter.nf_conntrack_max net.core.netdev_budget net.core.netdev_budget_usecs net.core.busy_read net.core.busy_poll net.ipv4.tcp_notsent_lowat net.ipv4.tcp_no_metrics_save net.ipv4.tcp_syn_retries net.ipv4.tcp_synack_retries net.ipv4.tcp_retries2 net.ipv4.tcp_keepalive_time net.ipv4.tcp_keepalive_intvl net.ipv4.tcp_keepalive_probes net.ipv4.tcp_fin_timeout net.ipv4.tcp_tw_reuse net.ipv4.tcp_max_tw_buckets net.ipv4.tcp_max_orphans net.ipv4.ip_local_port_range net.ipv4.conf.all.rp_filter net.ipv4.conf.default.rp_filter net.ipv4.tcp_rfc1337 net.ipv4.tcp_thin_linear_timeouts net.ipv4.tcp_thin_dupack net.ipv4.tcp_early_retrans net.ipv4.tcp_window_scaling net.ipv4.tcp_sack net.ipv4.tcp_moderate_rcvbuf net.ipv4.tcp_ecn net.ipv4.tcp_mem net.ipv4.udp_mem fs.file-max net.netfilter.nf_conntrack_tcp_timeout_established net.netfilter.nf_conntrack_udp_timeout net.netfilter.nf_conntrack_udp_timeout_stream vm.swappiness net.core.dev_weight"
 
 VIRT=$(detect_virt)
 IFACE=$(default_iface)
@@ -274,6 +280,13 @@ do_check() {
         *" bbr "*) echo "  BBR 模块: 已可用（可用算法: $avail）" ;;
         *) echo "  BBR 模块: 当前不可用（可用算法: ${avail:-未知}），--apply 时会尝试 modprobe tcp_bbr" ;;
     esac
+    if [ "$PROFILE" = "extreme" ]; then
+        if has_swap; then
+            echo "  swap: 已有 $(($(swap_total_kb) / 1024))MB"
+        else
+            echo "  ⚠️  swap: 无，--apply --extreme 会自动添加 1GB swapfile 防 OOM"
+        fi
+    fi
     echo "--------------------------------------------------"
     if [ "$diff" -eq 0 ]; then
         echo "结论: 全部已是建议值，无需调优。"
@@ -299,6 +312,81 @@ require_root() {
     if [ "$(id -u)" -ne 0 ]; then
         echo "需要 root 权限执行 $MODE，请用 root 或 sudo 运行。" >&2
         exit 1
+    fi
+}
+
+# ---------- 极致档附加：swap 与代理服务限制 ----------
+swap_total_kb() { awk '/^SwapTotal:/{print $2}' "$MEMINFO_FILE" 2>/dev/null; }
+has_swap() { awk 'NR>1{c++} END{exit !(c>0)}' "$SWAPS_FILE" 2>/dev/null; }
+
+ensure_swap() {
+    [ "$PROFILE" = "extreme" ] || return
+    if has_swap; then
+        echo "swap: 已有 $(($(swap_total_kb) / 1024))MB，不重复添加"
+        return
+    fi
+    local free_kb
+    free_kb=$(df -Pk "$(dirname "$SWAPFILE")" 2>/dev/null | awk 'NR==2{print $4}')
+    if [ -n "$free_kb" ] && [ "$free_kb" -lt 1572864 ]; then
+        echo "⚠️  swap: 磁盘剩余不足 1.5GB，跳过添加 swapfile"
+        return
+    fi
+    if [ ! -f "$SWAPFILE" ]; then
+        if ! fallocate -l 1G "$SWAPFILE" 2>/dev/null; then
+            dd if=/dev/zero of="$SWAPFILE" bs=1M count=1024 status=none 2>/dev/null \
+                || { echo "⚠️  swap: 创建 $SWAPFILE 失败，跳过"; rm -f "$SWAPFILE"; return; }
+        fi
+        chmod 600 "$SWAPFILE"
+        # btrfs 需要 nodatacow，fallocate 的文件不能直接做 swap
+        if [ "$(stat -f -c %T "$(dirname "$SWAPFILE")" 2>/dev/null)" = "btrfs" ]; then
+            chattr +C "$SWAPFILE" 2>/dev/null
+            dd if=/dev/zero of="$SWAPFILE" bs=1M count=1024 status=none 2>/dev/null
+            chmod 600 "$SWAPFILE"
+        fi
+    fi
+    chmod 600 "$SWAPFILE" 2>/dev/null
+    mkswap "$SWAPFILE" >/dev/null 2>&1
+    if swapon "$SWAPFILE" 2>/dev/null; then
+        grep -q "^$SWAPFILE " "$FSTAB_FILE" 2>/dev/null \
+            || echo "$SWAPFILE none swap sw 0 0" >> "$FSTAB_FILE"
+        grep -q '^_swapfile	' "$STATE_FILE" 2>/dev/null \
+            || printf '_swapfile\t%s\n' "$SWAPFILE" >> "$STATE_FILE"
+        echo "swap: 已添加 1GB swapfile（$SWAPFILE，重启自动挂载，--revert 会移除）"
+    else
+        echo "⚠️  swap: swapon 失败（文件系统不支持等），已清理"
+        rm -f "$SWAPFILE"
+    fi
+}
+
+PROXY_SERVICES="x-ui xray hysteria-server hysteria sing-box"
+apply_proxy_dropins() {
+    [ "$PROFILE" = "extreme" ] || return
+    command -v systemctl >/dev/null 2>&1 || return
+    local svc dir changed=0
+    for svc in $PROXY_SERVICES; do
+        systemctl cat "$svc" >/dev/null 2>&1 || continue
+        dir="$SYSTEMD_DIR/$svc.service.d"
+        mkdir -p "$dir" 2>/dev/null || continue
+        cat > "$dir/nettune.conf" <<EOF
+# nettune $VERSION 生成，--revert 可移除
+[Service]
+LimitNOFILE=1048576
+Nice=-5
+EOF
+        grep -q "^_dropin	$svc\$" "$STATE_FILE" 2>/dev/null \
+            || printf '_dropin\t%s\n' "$svc" >> "$STATE_FILE"
+        echo "代理服务 $svc: 已放宽文件句柄上限并提高优先级"
+        changed=1
+    done
+    if [ "$changed" -eq 1 ]; then
+        systemctl daemon-reload 2>/dev/null
+        for svc in $PROXY_SERVICES; do
+            if systemctl is-active --quiet "$svc" 2>/dev/null; then
+                systemctl restart "$svc" 2>/dev/null \
+                    && echo "代理服务 $svc: 已重启生效（连接短暂中断）" \
+                    || echo "⚠️  代理服务 $svc 重启失败，下次重启时生效"
+            fi
+        done
     fi
 }
 
@@ -378,6 +466,9 @@ do_apply() {
         fi
     fi
 
+    ensure_swap
+    apply_proxy_dropins
+
     # 验证
     local i key cur tgt fail=0
     for i in "${!KEYS[@]}"; do
@@ -402,13 +493,15 @@ do_revert() {
     require_root
     print_header
     confirm "将还原应用前的参数并删除 $CONF_FILE，继续？" || exit 0
-    local restored=0 failed=0 key val iface="" qdisc=""
+    local restored=0 failed=0 key val iface="" qdisc="" swapfile="" dropins=""
     if [ -f "$STATE_FILE" ]; then
         while IFS="$(printf '\t')" read -r key val; do
             case "$key" in
                 _iface) iface="$val" ;;
                 _qdisc) qdisc="$val" ;;
                 _profile) ;;
+                _swapfile) swapfile="$val" ;;
+                _dropin) dropins="$dropins $val" ;;
                 *)
                     case " $ALL_KEYS " in
                         *" $key "*)
@@ -435,6 +528,31 @@ do_revert() {
                 echo "  ⚠️  网卡 $iface 队列还原失败（原队列 $qdisc），重启后恢复默认"
             fi
         fi
+        # 移除 nettune 添加的 swapfile（只删自己建的）
+        if [ -n "$swapfile" ]; then
+            swapoff "$swapfile" 2>/dev/null
+            rm -f "$swapfile"
+            if [ -f "$FSTAB_FILE" ]; then
+                grep -v "^$swapfile " "$FSTAB_FILE" > "$FSTAB_FILE.nettune-tmp" 2>/dev/null \
+                    && mv "$FSTAB_FILE.nettune-tmp" "$FSTAB_FILE"
+            fi
+            echo "  ✅ 已移除 swapfile $swapfile"
+        fi
+        # 移除代理服务 drop-in
+        if [ -n "$dropins" ]; then
+            local svc
+            for svc in $dropins; do
+                rm -f "$SYSTEMD_DIR/$svc.service.d/nettune.conf"
+                rmdir "$SYSTEMD_DIR/$svc.service.d" 2>/dev/null
+                echo "  ✅ 已移除代理服务 $svc 的 nettune 限制放宽"
+            done
+            if command -v systemctl >/dev/null 2>&1; then
+                systemctl daemon-reload 2>/dev/null
+                for svc in $dropins; do
+                    systemctl is-active --quiet "$svc" 2>/dev/null && systemctl restart "$svc" 2>/dev/null
+                done
+            fi
+        fi
     else
         echo "⚠️  没有备份文件 $STATE_FILE，只能删配置文件，运行时参数需重启才恢复默认。"
     fi
@@ -449,6 +567,7 @@ do_revert() {
 
 do_status() {
     print_header
+    echo "swap: $(($(swap_total_kb) / 1024))MB"
     if [ -f "$STATE_FILE" ]; then
         echo "状态: 已应用（档位: $(applied_profile || echo 未知)），备份 $STATE_FILE 存在，可 --revert 回滚。"
         [ -f "$CONF_FILE" ] && echo "配置文件: $CONF_FILE（重启后仍生效）" || echo "⚠️  配置文件 $CONF_FILE 不存在，重启后调优会失效。"

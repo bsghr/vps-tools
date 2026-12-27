@@ -28,8 +28,10 @@ curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/vpscheck.sh | 
 
 ## nettune.sh — 网络调优（极致档）
 
-全面拉满缓冲区/队列/busy polling/低延迟参数（约 51 项），对 Reality（TCP）
-与 Hy2（UDP）都有效，资源占用更高。应用前备份原值，可一键回滚；
+全面拉满缓冲区/队列/busy polling/低延迟参数（约 53 项），对 Reality（TCP）
+与 Hy2（UDP）都有效，资源占用更高。无 swap 时自动添加 1GB swapfile 防 OOM，
+并放宽 x-ui/xray/hysteria 等代理服务的文件句柄与优先级（不碰探针等其他服务）。
+应用前备份原值，可一键回滚（swap 与服务放宽一并移除）；
 不装内核、不改 MTU、不要求重启；容器环境默认拒绝应用。
 
 极致调优（root，会先确认）：
