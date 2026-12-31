@@ -342,7 +342,7 @@ do_bench() {
     echo "🏁 硬件跑分（约 15 秒）"
     if command -v openssl >/dev/null 2>&1; then
         local line big
-        line=$(openssl speed -seconds 3 -evp aes-256-gcm 2>/dev/null | grep '^AES-256-GCM' | tail -n 1)
+        line=$(openssl speed -seconds 3 -evp aes-256-gcm 2>/dev/null | grep -i '^aes-256-gcm' | tail -n 1)
         big=$(printf '%s' "$line" | awk '{print $NF}')
         if [ -n "$big" ]; then
             awk -v v="$big" 'BEGIN{printf "  CPU 加密(AES-256-GCM 大块): %.0f MB/s（代理加密性能参考）\n", v/1000}'
@@ -360,7 +360,8 @@ do_bench() {
         return
     fi
     # 中断也要删临时文件
-    trap 'rm -f "$tmp"' INT TERM
+    trap 'rm -f "$tmp"; exit 130' INT
+    trap 'rm -f "$tmp"; exit 143' TERM
     local w r
     w=$(dd if=/dev/zero of="$tmp" bs=1M count=256 oflag=direct conv=fdatasync 2>&1 | tail -n 1)
     case "$w" in
@@ -379,17 +380,18 @@ do_bench() {
 # ---------- 网速（--speed） ----------
 do_speed() {
     local fam="$1" down up
+    [ -n "$PROXY" ] && fam=0
     echo "  网速(Cloudflare，各 25MB):"
     down=$(fetch "$fam" "https://speed.cloudflare.com/__down?bytes=25000000" \
            -o /dev/null -w '%{speed_download}' --max-time 60)
-    if [ -n "$down" ] && [ "$down" != "0" ]; then
+    if [ -n "$down" ] && awk -v v="$down" 'BEGIN{exit !(v+0 > 0)}'; then
         awk -v v="$down" 'BEGIN{printf "    下载: %.0f Mbps（%.1f MB/s）\n", v*8/1000000, v/1000000}'
     else
         echo "    下载: 测速失败"
     fi
     up=$(head -c 25000000 /dev/zero | fetch "$fam" "https://speed.cloudflare.com/__up" \
          -o /dev/null -w '%{speed_upload}' --max-time 60 --data-binary @-)
-    if [ -n "$up" ] && [ "$up" != "0" ]; then
+    if [ -n "$up" ] && awk -v v="$up" 'BEGIN{exit !(v+0 > 0)}'; then
         awk -v v="$up" 'BEGIN{printf "    上传: %.0f Mbps（%.1f MB/s）\n", v*8/1000000, v/1000000}'
     else
         echo "    上传: 测速失败"
@@ -441,7 +443,7 @@ do_unlock() {
 
     # Netflix 国家站 + 片页
     p=$(probe "$fam" "https://www.netflix.com/"); code=${p%% *}; final=${p#* }
-    cc=$(printf '%s' "$final" | sed -n 's|https://www.netflix.com/\([a-z][a-z]\)/.*|\1|p' | tr 'a-z' 'A-Z')
+    cc=$(printf '%s' "$final" | sed -En 's|^https://www\.netflix\.com/([a-z]{2})(-[a-z]{2})?(/.*)?$|\1|p' | tr 'a-z' 'A-Z')
     p=$(probe "$fam" "https://www.netflix.com/title/80018499"); code=${p%% *}
     if [ -n "$cc" ] && [ "$code" = "200" ]; then
         ok "Netflix    跳转到 $cc $(country_name "$cc") 站，片页可达"
@@ -577,9 +579,10 @@ do_mail() {
 # ---------- 出口 IP 探测 ----------
 EGRESS_IP=""; CF_LOC=""; CF_COLO=""
 get_egress() {
-    local fam="$1" trace ip
+    local fam="$1" req_fam="$1" trace ip
+    [ -n "$PROXY" ] && req_fam=0
     EGRESS_IP=""; CF_LOC=""; CF_COLO=""
-    trace=$(fetch "$fam" "https://www.cloudflare.com/cdn-cgi/trace")
+    trace=$(fetch "$req_fam" "https://www.cloudflare.com/cdn-cgi/trace")
     ip=$(printf '%s\n' "$trace" | sed -n 's/^ip=//p' | head -n 1)
     if valid_ipv4 "$ip" || valid_ipv6 "$ip"; then
         EGRESS_IP="$ip"
@@ -588,9 +591,9 @@ get_egress() {
         return 0
     fi
     if [ "$fam" = "6" ]; then
-        ip=$(fetch 6 "https://api6.ipify.org")
+        ip=$(fetch "$req_fam" "https://api6.ipify.org")
     else
-        ip=$(fetch 4 "https://api.ipify.org")
+        ip=$(fetch "$req_fam" "https://api.ipify.org")
     fi
     ip=$(printf '%s' "$ip" | tr -d '[:space:]')
     if valid_ipv4 "$ip" || valid_ipv6 "$ip"; then

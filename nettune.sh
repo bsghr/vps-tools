@@ -22,6 +22,7 @@
 # 仓库: https://github.com/bsghr/vps-tools
 
 set -u
+PATH="$PATH:/usr/sbin:/sbin"
 
 VERSION="1.3.0"
 MODE="check"
@@ -100,7 +101,7 @@ mem_mb() {
 
 default_iface() {
     if command -v ip >/dev/null 2>&1; then
-        ip route show default 2>/dev/null | awk '{print $5; exit}'
+        ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'
     fi
 }
 
@@ -298,7 +299,7 @@ do_check() {
 confirm() {
     [ "$ASSUME_YES" -eq 1 ] && return 0
     local ans=""
-    if [ -r /dev/tty ]; then
+    if (: </dev/tty) 2>/dev/null; then
         printf '%s [y/N] ' "$1" > /dev/tty
         read -r ans < /dev/tty || ans=""
     else
@@ -316,7 +317,7 @@ require_root() {
 }
 
 # ---------- 极致档附加：swap 与代理服务限制 ----------
-swap_total_kb() { awk '/^SwapTotal:/{print $2}' "$MEMINFO_FILE" 2>/dev/null; }
+swap_total_kb() { awk '/^SwapTotal:/{v=$2} END{print v+0}' "$MEMINFO_FILE" 2>/dev/null || echo 0; }
 has_swap() { awk 'NR>1{c++} END{exit !(c>0)}' "$SWAPS_FILE" 2>/dev/null; }
 
 ensure_swap() {
@@ -325,24 +326,29 @@ ensure_swap() {
         echo "swap: 已有 $(($(swap_total_kb) / 1024))MB，不重复添加"
         return
     fi
+    if [ -e "$SWAPFILE" ]; then
+        echo "⚠️  swap: $SWAPFILE 已存在（未启用），为避免覆盖原有文件跳过自动创建"
+        return
+    fi
     local free_kb
     free_kb=$(df -Pk "$(dirname "$SWAPFILE")" 2>/dev/null | awk 'NR==2{print $4}')
     if [ -n "$free_kb" ] && [ "$free_kb" -lt 1572864 ]; then
         echo "⚠️  swap: 磁盘剩余不足 1.5GB，跳过添加 swapfile"
         return
     fi
-    if [ ! -f "$SWAPFILE" ]; then
+    # btrfs 需要先对空文件设 nodatacow（chattr +C），再填充
+    if [ "$(stat -f -c %T "$(dirname "$SWAPFILE")" 2>/dev/null)" = "btrfs" ]; then
+        : > "$SWAPFILE" 2>/dev/null || { echo "⚠️  swap: 创建 $SWAPFILE 失败，跳过"; return; }
+        chmod 600 "$SWAPFILE"
+        chattr +C "$SWAPFILE" 2>/dev/null
+        dd if=/dev/zero of="$SWAPFILE" bs=1M count=1024 status=none 2>/dev/null \
+            || { echo "⚠️  swap: 创建 $SWAPFILE 失败，跳过"; rm -f "$SWAPFILE"; return; }
+    else
         if ! fallocate -l 1G "$SWAPFILE" 2>/dev/null; then
             dd if=/dev/zero of="$SWAPFILE" bs=1M count=1024 status=none 2>/dev/null \
                 || { echo "⚠️  swap: 创建 $SWAPFILE 失败，跳过"; rm -f "$SWAPFILE"; return; }
         fi
         chmod 600 "$SWAPFILE"
-        # btrfs 需要 nodatacow，fallocate 的文件不能直接做 swap
-        if [ "$(stat -f -c %T "$(dirname "$SWAPFILE")" 2>/dev/null)" = "btrfs" ]; then
-            chattr +C "$SWAPFILE" 2>/dev/null
-            dd if=/dev/zero of="$SWAPFILE" bs=1M count=1024 status=none 2>/dev/null
-            chmod 600 "$SWAPFILE"
-        fi
     fi
     chmod 600 "$SWAPFILE" 2>/dev/null
     mkswap "$SWAPFILE" >/dev/null 2>&1
@@ -533,7 +539,8 @@ do_revert() {
             swapoff "$swapfile" 2>/dev/null
             rm -f "$swapfile"
             if [ -f "$FSTAB_FILE" ]; then
-                grep -v "^$swapfile " "$FSTAB_FILE" > "$FSTAB_FILE.nettune-tmp" 2>/dev/null \
+                awk -v sf="$swapfile" '$1 != sf' "$FSTAB_FILE" > "$FSTAB_FILE.nettune-tmp" 2>/dev/null \
+                    && chmod --reference="$FSTAB_FILE" "$FSTAB_FILE.nettune-tmp" 2>/dev/null \
                     && mv "$FSTAB_FILE.nettune-tmp" "$FSTAB_FILE"
             fi
             echo "  ✅ 已移除 swapfile $swapfile"

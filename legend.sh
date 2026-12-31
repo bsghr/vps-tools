@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # legend.sh — Shadowsocks 节点面板（SS-only）
 # 用途：在不能安装 3x-ui、不能绑定域名的 VPS 上创建 SS 节点，链接直连 IP。
-umask 077
 
 XRAY_CONFIG="/usr/local/etc/xray/config.json"
 ENV_FILE="/usr/local/etc/xray/node.env"
@@ -24,13 +23,15 @@ load_env() {
 
 save_env() {
     mkdir -p "$(dirname "$ENV_FILE")"
-    cat << EOF > "$ENV_FILE"
+    chmod 755 "$(dirname "$ENV_FILE")"
+    ( umask 077; cat << EOF > "$ENV_FILE"
 SERVER_IP="${SERVER_IP}"
 SS_ENABLED="${SS_ENABLED:-0}"
 SS_PORT="${SS_PORT}"
 SS_METHOD="${SS_METHOD}"
 SS_PASS="${SS_PASS}"
 EOF
+    )
     chmod 600 "$ENV_FILE"
 }
 
@@ -43,7 +44,9 @@ get_public_ip() {
 
 install_xray() {
     echo -e "${CYAN}正在安装 / 更新 Xray 内核到最新版...${NC}"
-    bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install >/dev/null 2>&1
+    local installer
+    installer=$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh) || return 1
+    bash -c "$installer" @ install >/dev/null 2>&1 || return 1
     command -v xray >/dev/null 2>&1
 }
 
@@ -59,6 +62,7 @@ gen_ss_pass() {
 
 write_config() {
     mkdir -p "$(dirname "$XRAY_CONFIG")"
+    chmod 755 "$(dirname "$XRAY_CONFIG")"
     [[ -f "$XRAY_CONFIG" ]] && cp -f "$XRAY_CONFIG" "${XRAY_CONFIG}.bak"
     local inbounds="{\"tag\":\"ss-in\",\"listen\":\"0.0.0.0\",\"port\":${SS_PORT},\"protocol\":\"shadowsocks\",\"settings\":{\"method\":\"${SS_METHOD}\",\"password\":\"${SS_PASS}\",\"network\":\"tcp,udp\"}}"
     cat << EOF > "$XRAY_CONFIG"
@@ -122,7 +126,7 @@ install_ss() {
     local port method_opt ans
     read -rp "请输入 SS 端口 [默认 8388]: " port </dev/tty
     SS_PORT="${port:-8388}"
-    if ! [[ "$SS_PORT" =~ ^[0-9]+$ ]] || (( SS_PORT < 1 || SS_PORT > 65535 )); then
+    if ! [[ "$SS_PORT" =~ ^[1-9][0-9]*$ ]] || (( SS_PORT > 65535 )); then
         echo -e "${RED}端口无效。${NC}"; return
     fi
     echo "请选择加密方式:"
@@ -141,8 +145,8 @@ install_ss() {
     gen_ss_pass
     SS_ENABLED="1"
     [[ -z "$SERVER_IP" ]] && SERVER_IP=$(get_public_ip)
-    save_env
     write_config || return
+    save_env
     echo -e "${GREEN}SS 节点安装成功。${NC}"
     show_info
 }
@@ -152,12 +156,12 @@ change_port() {
     local port
     read -rp "请输入新端口 [当前 ${SS_PORT}]: " port </dev/tty
     [[ -z "$port" ]] && return
-    if ! [[ "$port" =~ ^[0-9]+$ ]] || (( port < 1 || port > 65535 )); then
+    if ! [[ "$port" =~ ^[1-9][0-9]*$ ]] || (( port > 65535 )); then
         echo -e "${RED}端口无效。${NC}"; return
     fi
     SS_PORT="$port"
-    save_env
     write_config || return
+    save_env
     echo -e "${GREEN}端口已修改。${NC}"
     show_info
 }
@@ -168,8 +172,8 @@ reset_pass() {
     read -rp "重置密码后旧链接立即失效。确认继续？(y/N): " ans </dev/tty
     [[ "$ans" != "y" && "$ans" != "Y" ]] && return
     gen_ss_pass
-    save_env
     write_config || return
+    save_env
     echo -e "${GREEN}密码已重置。${NC}"
     show_info
 }
@@ -182,6 +186,7 @@ uninstall_all() {
     systemctl stop xray >/dev/null 2>&1
     systemctl disable xray >/dev/null 2>&1
     rm -f /etc/systemd/system/xray.service /etc/systemd/system/xray@.service
+    rm -rf /etc/systemd/system/xray.service.d /etc/systemd/system/xray@.service.d
     rm -rf /usr/local/etc/xray /usr/local/share/xray
     rm -f /usr/local/bin/xray "$LEGEND_BIN"
     systemctl daemon-reload >/dev/null 2>&1
@@ -205,7 +210,7 @@ main_menu() {
         echo "  5) 重启 SS 服务"
         echo "  6) 卸载"
         echo "  0) 退出"
-        read -rp "请选择: " choice </dev/tty
+        read -rp "请选择: " choice </dev/tty || exit 0
         case "$choice" in
             1) install_ss ;;
             2) show_info ;;
@@ -224,13 +229,18 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
-if [[ "$(readlink -f "$0" 2>/dev/null)" != "$LEGEND_BIN" ]]; then
-    if [[ -f "$0" ]]; then
-        cp -f "$0" "$LEGEND_BIN" 2>/dev/null && chmod +x "$LEGEND_BIN"
+SCRIPT_PATH="${BASH_SOURCE[0]:-}"
+if [[ -z "$SCRIPT_PATH" || "$(readlink -f "$SCRIPT_PATH" 2>/dev/null)" != "$LEGEND_BIN" ]]; then
+    if [[ -n "$SCRIPT_PATH" && -f "$SCRIPT_PATH" && "$(basename "$SCRIPT_PATH")" != "bash" && "$(basename "$SCRIPT_PATH")" != "sh" ]]; then
+        cp -f "$SCRIPT_PATH" "$LEGEND_BIN" 2>/dev/null && chmod 755 "$LEGEND_BIN"
     else
-        curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/legend.sh -o "$LEGEND_BIN" 2>/dev/null && chmod +x "$LEGEND_BIN"
+        curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/legend.sh -o "$LEGEND_BIN" 2>/dev/null && chmod 755 "$LEGEND_BIN"
     fi
 fi
 
+if ! (: </dev/tty) 2>/dev/null; then
+    echo -e "${RED}需要交互式终端运行此面板。${NC}" >&2
+    exit 1
+fi
 load_env
 main_menu
