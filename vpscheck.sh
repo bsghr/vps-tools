@@ -735,18 +735,31 @@ else
         do_hardware
         [ "$DO_BENCH" -eq 1 ] && do_bench
     fi
-    families="$FAMILY"
-    [ "$BOTH" -eq 1 ] && families="4 6"
     ok=0
-    for fam in $families; do
-        if get_egress "$fam"; then
+    if [ -n "$PROXY" ]; then
+        # 代理出口只有一个，探测一次并按实际 IP 类型标注
+        if get_egress 0; then
             ok=1
-            check_one "$EGRESS_IP" "$fam"
+            actual_fam=4
+            valid_ipv6 "$EGRESS_IP" && actual_fam=6
+            check_one "$EGRESS_IP" "$actual_fam"
         else
             echo "=================================================="
-            echo "ℹ️  IPv$fam 出口探测失败：这台机器可能没有 IPv$fam 出口，或出站 HTTPS 被挡，跳过"
+            echo "ℹ️  经代理出口探测失败，请检查代理地址与连通性"
         fi
-    done
+    else
+        families="$FAMILY"
+        [ "$BOTH" -eq 1 ] && families="4 6"
+        for fam in $families; do
+            if get_egress "$fam"; then
+                ok=1
+                check_one "$EGRESS_IP" "$fam"
+            else
+                echo "=================================================="
+                echo "ℹ️  IPv$fam 出口探测失败：这台机器可能没有 IPv$fam 出口，或出站 HTTPS 被挡，跳过"
+            fi
+        done
+    fi
     if [ "$DO_MAIL" -eq 1 ]; then
         if [ -n "$PROXY" ] || [ -n "$IFACE" ]; then
             echo "邮局: 指定了代理/网卡时 TCP 直连测的不是同一出口，跳过"

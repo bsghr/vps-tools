@@ -18,6 +18,11 @@ SS_METHOD=""
 SS_PASS=""
 
 load_env() {
+    SERVER_IP=""
+    SS_ENABLED="0"
+    SS_PORT=""
+    SS_METHOD=""
+    SS_PASS=""
     [[ -f "$ENV_FILE" ]] && source "$ENV_FILE"
 }
 
@@ -143,9 +148,9 @@ install_ss() {
     fi
     install_xray || { echo -e "${RED}Xray 安装失败。${NC}"; return; }
     gen_ss_pass
-    SS_ENABLED="1"
     [[ -z "$SERVER_IP" ]] && SERVER_IP=$(get_public_ip)
     write_config || return
+    SS_ENABLED="1"
     save_env
     echo -e "${GREEN}SS 节点安装成功。${NC}"
     show_info
