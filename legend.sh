@@ -275,6 +275,26 @@ reset_pass() {
     show_info
 }
 
+delete_reality() {
+    [[ "$REALITY_ENABLED" != "1" ]] && { echo -e "${RED}Reality 未安装。${NC}"; return; }
+    local ans
+    read -rp "确认删除 Reality 节点？SS 节点不受影响。(y/N): " ans
+    [[ "$ans" != "y" && "$ans" != "Y" ]] && return
+    REALITY_ENABLED="0"
+    REALITY_UUID=""
+    REALITY_PRIVATE_KEY=""
+    REALITY_PUBLIC_KEY=""
+    REALITY_SHORT_ID=""
+    save_env
+    if [[ "$SS_ENABLED" == "1" ]]; then
+        write_config || return
+    else
+        systemctl stop xray >/dev/null 2>&1
+        rm -f "$XRAY_CONFIG"
+    fi
+    echo -e "${GREEN}Reality 节点已删除。${NC}"
+}
+
 uninstall_all() {
     local ans
     read -rp "确认卸载 SS / Reality 节点、Xray 内核与 legend 面板？(y/N): " ans
@@ -309,7 +329,8 @@ main_menu() {
         echo "  4) 修改 SS 端口"
         echo "  5) 重置 SS 密码"
         echo "  6) 重启服务"
-        echo "  7) 卸载"
+        echo "  7) 删除 Reality 节点"
+        echo "  8) 卸载"
         echo "  0) 退出"
         read -rp "请选择: " choice
         case "$choice" in
@@ -319,7 +340,8 @@ main_menu() {
             4) change_port ;;
             5) reset_pass ;;
             6) systemctl restart xray && echo -e "${GREEN}已重启。${NC}" ;;
-            7) uninstall_all ;;
+            7) delete_reality ;;
+            8) uninstall_all ;;
             0) exit 0 ;;
             *) echo -e "${RED}无效选择。${NC}" ;;
         esac
