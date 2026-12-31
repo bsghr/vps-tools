@@ -120,7 +120,7 @@ show_info() {
 
 install_ss() {
     local port method_opt ans
-    read -rp "请输入 SS 端口 [默认 8388]: " port
+    read -rp "请输入 SS 端口 [默认 8388]: " port </dev/tty
     SS_PORT="${port:-8388}"
     if ! [[ "$SS_PORT" =~ ^[0-9]+$ ]] || (( SS_PORT < 1 || SS_PORT > 65535 )); then
         echo -e "${RED}端口无效。${NC}"; return
@@ -128,13 +128,13 @@ install_ss() {
     echo "请选择加密方式:"
     echo "  1) 2022-blake3-aes-256-gcm (推荐)"
     echo "  2) aes-256-gcm"
-    read -rp "请选择 [1-2，默认 1]: " method_opt
+    read -rp "请选择 [1-2，默认 1]: " method_opt </dev/tty
     case "$method_opt" in
         2) SS_METHOD="aes-256-gcm" ;;
         *) SS_METHOD="2022-blake3-aes-256-gcm" ;;
     esac
     if [[ "$SS_ENABLED" == "1" ]]; then
-        read -rp "SS 已安装，重新安装会生成新密码，旧链接立即失效。确认继续？(y/N): " ans
+        read -rp "SS 已安装，重新安装会生成新密码，旧链接立即失效。确认继续？(y/N): " ans </dev/tty
         [[ "$ans" != "y" && "$ans" != "Y" ]] && return
     fi
     install_xray || { echo -e "${RED}Xray 安装失败。${NC}"; return; }
@@ -150,7 +150,7 @@ install_ss() {
 change_port() {
     [[ "$SS_ENABLED" != "1" ]] && { echo -e "${RED}尚未安装 SS 节点。${NC}"; return; }
     local port
-    read -rp "请输入新端口 [当前 ${SS_PORT}]: " port
+    read -rp "请输入新端口 [当前 ${SS_PORT}]: " port </dev/tty
     [[ -z "$port" ]] && return
     if ! [[ "$port" =~ ^[0-9]+$ ]] || (( port < 1 || port > 65535 )); then
         echo -e "${RED}端口无效。${NC}"; return
@@ -165,7 +165,7 @@ change_port() {
 reset_pass() {
     [[ "$SS_ENABLED" != "1" ]] && { echo -e "${RED}尚未安装 SS 节点。${NC}"; return; }
     local ans
-    read -rp "重置密码后旧链接立即失效。确认继续？(y/N): " ans
+    read -rp "重置密码后旧链接立即失效。确认继续？(y/N): " ans </dev/tty
     [[ "$ans" != "y" && "$ans" != "Y" ]] && return
     gen_ss_pass
     save_env
@@ -177,7 +177,7 @@ reset_pass() {
 
 uninstall_all() {
     local ans
-    read -rp "确认卸载 SS 节点、Xray 内核与 legend 面板？(y/N): " ans
+    read -rp "确认卸载 SS 节点、Xray 内核与 legend 面板？(y/N): " ans </dev/tty
     [[ "$ans" != "y" && "$ans" != "Y" ]] && return
     systemctl stop xray >/dev/null 2>&1
     systemctl disable xray >/dev/null 2>&1
@@ -205,7 +205,7 @@ main_menu() {
         echo "  5) 重启 SS 服务"
         echo "  6) 卸载"
         echo "  0) 退出"
-        read -rp "请选择: " choice
+        read -rp "请选择: " choice </dev/tty
         case "$choice" in
             1) install_ss ;;
             2) show_info ;;
@@ -233,8 +233,4 @@ if [[ "$(readlink -f "$0" 2>/dev/null)" != "$LEGEND_BIN" ]]; then
 fi
 
 load_env
-# curl | bash 运行时 stdin 是脚本本身，菜单输入改从终端读，避免无限刷新
-if [[ -e /dev/tty ]]; then
-    exec < /dev/tty
-fi
 main_menu
