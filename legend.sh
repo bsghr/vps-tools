@@ -328,4 +328,8 @@ if [[ "$(readlink -f "$0" 2>/dev/null)" != "$LEGEND_BIN" ]]; then
 fi
 
 load_env
+# curl | bash 运行时 stdin 是脚本本身，菜单输入改从终端读，避免无限刷新
+if [[ -e /dev/tty ]]; then
+    exec < /dev/tty
+fi
 main_menu
