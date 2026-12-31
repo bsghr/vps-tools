@@ -56,8 +56,7 @@ get_public_ip() {
 }
 
 install_xray() {
-    command -v xray >/dev/null 2>&1 && return 0
-    echo -e "${CYAN}正在安装 Xray 内核...${NC}"
+    echo -e "${CYAN}正在安装 / 更新 Xray 内核到最新版...${NC}"
     bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install >/dev/null 2>&1
     command -v xray >/dev/null 2>&1
 }
@@ -74,6 +73,7 @@ gen_ss_pass() {
 
 write_config() {
     mkdir -p "$(dirname "$XRAY_CONFIG")"
+    [[ -f "$XRAY_CONFIG" ]] && cp -f "$XRAY_CONFIG" "${XRAY_CONFIG}.bak"
     local inbounds=""
     if [[ "$SS_ENABLED" == "1" ]]; then
         inbounds="{
@@ -128,10 +128,22 @@ EOF
     chmod 600 "$XRAY_CONFIG"
     if ! xray run -test -c "$XRAY_CONFIG" >/dev/null 2>&1; then
         echo -e "${RED}Xray 配置校验失败，请检查端口与加密方式。${NC}"
+        [[ -f "${XRAY_CONFIG}.bak" ]] && cp -f "${XRAY_CONFIG}.bak" "$XRAY_CONFIG" && systemctl restart xray
         return 1
     fi
     systemctl enable xray >/dev/null 2>&1
     systemctl restart xray
+    sleep 1
+    if ! systemctl is-active --quiet xray; then
+        echo -e "${RED}Xray 启动失败，正在回滚到上一份配置...${NC}"
+        if [[ -f "${XRAY_CONFIG}.bak" ]]; then
+            cp -f "${XRAY_CONFIG}.bak" "$XRAY_CONFIG"
+            systemctl restart xray
+            systemctl is-active --quiet xray && echo -e "${GREEN}已回滚，旧节点恢复。${NC}"
+        fi
+        journalctl -u xray -n 10 --no-pager
+        return 1
+    fi
 }
 
 show_info() {
