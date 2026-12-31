@@ -136,7 +136,12 @@ EOF
 
 show_info() {
     if [[ "$SS_ENABLED" != "1" ]]; then
-        echo -e "${RED}尚未安装 SS 节点。${NC}"
+        if [[ "$REALITY_ENABLED" == "1" ]]; then
+            [[ -z "$SERVER_IP" ]] && SERVER_IP=$(get_public_ip)
+            show_reality_info
+        else
+            echo -e "${RED}尚未安装任何节点。${NC}"
+        fi
         return
     fi
     local fresh_ip
