@@ -71,7 +71,7 @@ write_config() {
   ]
 }
 EOF
-    chmod 600 "$XRAY_CONFIG"
+    chmod 644 "$XRAY_CONFIG"  # xray 服务以 nobody 运行，600 会导致 permission denied
     if ! xray run -test -c "$XRAY_CONFIG" >/dev/null 2>&1; then
         echo -e "${RED}Xray 配置校验失败，请检查端口与加密方式。${NC}"
         [[ -f "${XRAY_CONFIG}.bak" ]] && cp -f "${XRAY_CONFIG}.bak" "$XRAY_CONFIG" && systemctl restart xray
