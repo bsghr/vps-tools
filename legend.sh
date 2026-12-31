@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# legend.sh — SS / Reality 节点面板
-# 用途：在不能安装 3x-ui、不能绑定域名的 VPS 上创建 SS 或 Reality 节点，链接直连 IP。
+# legend.sh — Shadowsocks 节点面板（SS-only）
+# 用途：在不能安装 3x-ui、不能绑定域名的 VPS 上创建 SS 节点，链接直连 IP。
 umask 077
 
 XRAY_CONFIG="/usr/local/etc/xray/config.json"
@@ -17,13 +17,6 @@ SS_ENABLED="0"
 SS_PORT=""
 SS_METHOD=""
 SS_PASS=""
-REALITY_ENABLED="0"
-REALITY_PORT="443"
-REALITY_SNI="aws.amazon.com"
-REALITY_UUID=""
-REALITY_PRIVATE_KEY=""
-REALITY_PUBLIC_KEY=""
-REALITY_SHORT_ID=""
 
 load_env() {
     [[ -f "$ENV_FILE" ]] && source "$ENV_FILE"
@@ -37,13 +30,6 @@ SS_ENABLED="${SS_ENABLED:-0}"
 SS_PORT="${SS_PORT}"
 SS_METHOD="${SS_METHOD}"
 SS_PASS="${SS_PASS}"
-REALITY_ENABLED="${REALITY_ENABLED:-0}"
-REALITY_PORT="${REALITY_PORT:-443}"
-REALITY_SNI="${REALITY_SNI:-aws.amazon.com}"
-REALITY_UUID="${REALITY_UUID}"
-REALITY_PRIVATE_KEY="${REALITY_PRIVATE_KEY}"
-REALITY_PUBLIC_KEY="${REALITY_PUBLIC_KEY}"
-REALITY_SHORT_ID="${REALITY_SHORT_ID}"
 EOF
     chmod 600 "$ENV_FILE"
 }
@@ -74,47 +60,7 @@ gen_ss_pass() {
 write_config() {
     mkdir -p "$(dirname "$XRAY_CONFIG")"
     [[ -f "$XRAY_CONFIG" ]] && cp -f "$XRAY_CONFIG" "${XRAY_CONFIG}.bak"
-    local inbounds=""
-    if [[ "$SS_ENABLED" == "1" ]]; then
-        inbounds="{
-      \"tag\": \"ss-in\",
-      \"listen\": \"0.0.0.0\",
-      \"port\": ${SS_PORT},
-      \"protocol\": \"shadowsocks\",
-      \"settings\": {
-        \"method\": \"${SS_METHOD}\",
-        \"password\": \"${SS_PASS}\",
-        \"network\": \"tcp,udp\"
-      }
-    }"
-    fi
-    if [[ "$REALITY_ENABLED" == "1" ]]; then
-        [[ -n "$inbounds" ]] && inbounds="${inbounds},"
-        inbounds="${inbounds}
-    {
-      \"tag\": \"reality-in\",
-      \"listen\": \"0.0.0.0\",
-      \"port\": ${REALITY_PORT},
-      \"protocol\": \"vless\",
-      \"settings\": {
-        \"clients\": [{ \"id\": \"${REALITY_UUID}\", \"flow\": \"xtls-rprx-vision\" }],
-        \"decryption\": \"none\"
-      },
-      \"streamSettings\": {
-        \"network\": \"tcp\",
-        \"security\": \"reality\",
-        \"realitySettings\": {
-          \"show\": false,
-          \"dest\": \"${REALITY_SNI}:443\",
-          \"xver\": 0,
-          \"serverNames\": [\"${REALITY_SNI}\"],
-          \"privateKey\": \"${REALITY_PRIVATE_KEY}\",
-          \"shortIds\": [\"${REALITY_SHORT_ID}\"]
-        }
-      },
-      \"sniffing\": { \"enabled\": true, \"destOverride\": [\"http\", \"tls\", \"quic\"] }
-    }"
-    fi
+    local inbounds="{\"tag\":\"ss-in\",\"listen\":\"0.0.0.0\",\"port\":${SS_PORT},\"protocol\":\"shadowsocks\",\"settings\":{\"method\":\"${SS_METHOD}\",\"password\":\"${SS_PASS}\",\"network\":\"tcp,udp\"}}"
     cat << EOF > "$XRAY_CONFIG"
 {
   "log": { "loglevel": "warning" },
@@ -148,12 +94,7 @@ EOF
 
 show_info() {
     if [[ "$SS_ENABLED" != "1" ]]; then
-        if [[ "$REALITY_ENABLED" == "1" ]]; then
-            [[ -z "$SERVER_IP" ]] && SERVER_IP=$(get_public_ip)
-            show_reality_info
-        else
-            echo -e "${RED}尚未安装任何节点。${NC}"
-        fi
+        echo -e "${RED}尚未安装 SS 节点。${NC}"
         return
     fi
     local fresh_ip
@@ -173,51 +114,9 @@ show_info() {
     echo -e "  密码         : ${GREEN}${SS_PASS}${NC}"
     echo -e "  导入链接     : ${GREEN}ss://${userinfo}@${fmt_ip}:${SS_PORT}#Shadowsocks${NC}"
     echo -e "${CYAN}===========================================${NC}"
-    show_reality_info
 }
 
-show_reality_info() {
-    [[ "$REALITY_ENABLED" != "1" ]] && return
-    local fmt_ip="$SERVER_IP"
-    [[ "$SERVER_IP" == *:* ]] && fmt_ip="[${SERVER_IP}]"
-    echo -e "\n${CYAN}========== Reality 节点信息 ==========${NC}"
-    echo -e "  服务器 IP    : ${GREEN}${SERVER_IP}${NC}"
-    echo -e "  端口         : ${GREEN}${REALITY_PORT}${NC}"
-    echo -e "  SNI          : ${GREEN}${REALITY_SNI}${NC}"
-    echo -e "  UUID         : ${GREEN}${REALITY_UUID}${NC}"
-    echo -e "  公钥         : ${GREEN}${REALITY_PUBLIC_KEY}${NC}"
-    echo -e "  Short ID     : ${GREEN}${REALITY_SHORT_ID}${NC}"
-    echo -e "  导入链接     : ${GREEN}vless://${REALITY_UUID}@${fmt_ip}:${REALITY_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${REALITY_PUBLIC_KEY}&sid=${REALITY_SHORT_ID}&type=tcp#Reality${NC}"
-    echo -e "${CYAN}===========================================${NC}"
-}
 
-install_reality() {
-    local ans keys
-    if [[ "$SS_ENABLED" == "1" && "$SS_PORT" == "443" ]]; then
-        echo -e "${RED}SS 已占用 443 端口，请先把 SS 改到其他端口。${NC}"; return
-    fi
-    if [[ "$REALITY_ENABLED" == "1" ]]; then
-        read -rp "Reality 已安装，重新安装会生成新 UUID 与密钥，旧链接立即失效。确认继续？(y/N): " ans
-        [[ "$ans" != "y" && "$ans" != "Y" ]] && return
-    fi
-    install_xray || { echo -e "${RED}Xray 安装失败。${NC}"; return; }
-    REALITY_PORT="443"
-    REALITY_SNI="aws.amazon.com"
-    REALITY_UUID=$(xray uuid 2>/dev/null || cat /proc/sys/kernel/random/uuid)
-    keys=$(xray x25519)
-    REALITY_PRIVATE_KEY=$(echo "$keys" | awk -F': ' '/PrivateKey|Private key/{print $2}')
-    REALITY_PUBLIC_KEY=$(echo "$keys" | awk -F': ' '/PublicKey|Public key|Password/{print $2}')
-    if [[ -z "$REALITY_PRIVATE_KEY" || -z "$REALITY_PUBLIC_KEY" ]]; then
-        echo -e "${RED}Reality 密钥生成失败。${NC}"; return
-    fi
-    REALITY_SHORT_ID=$(od -An -tx1 -N8 /dev/urandom | tr -d ' \r\n')
-    REALITY_ENABLED="1"
-    [[ -z "$SERVER_IP" ]] && SERVER_IP=$(get_public_ip)
-    save_env
-    write_config || return
-    echo -e "${GREEN}Reality 节点安装成功。${NC}"
-    show_reality_info
-}
 
 install_ss() {
     local port method_opt ans
@@ -275,29 +174,10 @@ reset_pass() {
     show_info
 }
 
-delete_reality() {
-    [[ "$REALITY_ENABLED" != "1" ]] && { echo -e "${RED}Reality 未安装。${NC}"; return; }
-    local ans
-    read -rp "确认删除 Reality 节点？SS 节点不受影响。(y/N): " ans
-    [[ "$ans" != "y" && "$ans" != "Y" ]] && return
-    REALITY_ENABLED="0"
-    REALITY_UUID=""
-    REALITY_PRIVATE_KEY=""
-    REALITY_PUBLIC_KEY=""
-    REALITY_SHORT_ID=""
-    save_env
-    if [[ "$SS_ENABLED" == "1" ]]; then
-        write_config || return
-    else
-        systemctl stop xray >/dev/null 2>&1
-        rm -f "$XRAY_CONFIG"
-    fi
-    echo -e "${GREEN}Reality 节点已删除。${NC}"
-}
 
 uninstall_all() {
     local ans
-    read -rp "确认卸载 SS / Reality 节点、Xray 内核与 legend 面板？(y/N): " ans
+    read -rp "确认卸载 SS 节点、Xray 内核与 legend 面板？(y/N): " ans
     [[ "$ans" != "y" && "$ans" != "Y" ]] && return
     systemctl stop xray >/dev/null 2>&1
     systemctl disable xray >/dev/null 2>&1
@@ -305,43 +185,34 @@ uninstall_all() {
     rm -rf /usr/local/etc/xray /usr/local/share/xray
     rm -f /usr/local/bin/xray "$LEGEND_BIN"
     systemctl daemon-reload >/dev/null 2>&1
-    echo -e "${GREEN}SS / Reality 节点、Xray 内核与 legend 面板已卸载（系统日志与基础工具保留）。${NC}"
+    echo -e "${GREEN}SS 节点、Xray 内核与 legend 面板已卸载（系统日志与基础工具保留）。${NC}"
     exit 0
 }
 
 main_menu() {
     while true; do
         load_env
-        echo -e "\n${CYAN}========== legend 节点面板 ==========${NC}"
+        echo -e "\n${CYAN}========== legend SS 面板 ==========${NC}"
         if [[ "$SS_ENABLED" == "1" ]]; then
-            echo -e "  SS 状态: ${GREEN}已安装${NC}  端口: ${SS_PORT}  加密: ${SS_METHOD}"
+            echo -e "  状态: ${GREEN}已安装${NC}  端口: ${SS_PORT}  加密: ${SS_METHOD}"
         else
-            echo -e "  SS 状态: ${RED}未安装${NC}"
-        fi
-        if [[ "$REALITY_ENABLED" == "1" ]]; then
-            echo -e "  Reality 状态: ${GREEN}已安装${NC}  端口: ${REALITY_PORT}  SNI: ${REALITY_SNI}"
-        else
-            echo -e "  Reality 状态: ${RED}未安装${NC}"
+            echo -e "  状态: ${RED}未安装${NC}"
         fi
         echo "  1) 安装 / 重装 SS 节点"
-        echo "  2) 安装 / 重装 Reality 节点 (443, SNI: aws.amazon.com)"
-        echo "  3) 查看节点信息与导入链接"
-        echo "  4) 修改 SS 端口"
-        echo "  5) 重置 SS 密码"
-        echo "  6) 重启服务"
-        echo "  7) 删除 Reality 节点"
-        echo "  8) 卸载"
+        echo "  2) 查看节点信息与导入链接"
+        echo "  3) 修改端口"
+        echo "  4) 重置密码"
+        echo "  5) 重启 SS 服务"
+        echo "  6) 卸载"
         echo "  0) 退出"
         read -rp "请选择: " choice
         case "$choice" in
             1) install_ss ;;
-            2) install_reality ;;
-            3) show_info ;;
-            4) change_port ;;
-            5) reset_pass ;;
-            6) systemctl restart xray && echo -e "${GREEN}已重启。${NC}" ;;
-            7) delete_reality ;;
-            8) uninstall_all ;;
+            2) show_info ;;
+            3) change_port ;;
+            4) reset_pass ;;
+            5) systemctl restart xray && echo -e "${GREEN}已重启。${NC}" ;;
+            6) uninstall_all ;;
             0) exit 0 ;;
             *) echo -e "${RED}无效选择。${NC}" ;;
         esac

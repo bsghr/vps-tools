@@ -49,9 +49,9 @@ curl -fsSL https://raw.githubusercontent.com/bsghr/vps-tools/main/nettune.sh | b
 只检测不修改：去掉 `--apply`；查是否已应用：加 `--status`；
 标准档（占用更低）：`--apply` 不加 `--extreme`。
 
-## legend.sh — SS / Reality 节点面板
+## legend.sh — Shadowsocks 节点面板
 
-SS / Reality 节点面板，用于不能安装 3x-ui、不能绑定域名的 VPS，节点链接直连 IP。Reality 使用 443 端口、SNI 为 aws.amazon.com。
+Shadowsocks 节点面板（SS-only），用于不能安装 3x-ui、不能绑定域名的 VPS，节点链接直连 IP。
 
 在 VPS（root 用户）中执行：
 
